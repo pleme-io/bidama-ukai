@@ -7,7 +7,7 @@ ukai (迂回) — a detour: keep an overlay VPN reaching its control plane and r
 use("deeta", %i[as_json get_str])
 use("fairu")
 use("kyohi", %i[ok ok?])
-use("retsu", %i[first is_empty last rest size])
+use("retsu", %i[first index_of is_empty last rest size])
 use("settei")
 use("shisutemu", %i[read_or status_of stderr_of stdout_of])
 use("shuugou", %i[as_set difference unique])
@@ -471,13 +471,14 @@ def route_add_argv(host, gateway)
 end
 
 @doc """
-owned_route: the ownership token for `host`: {owner: :ukai, host:, gateway:} when ukai's own record lists `host` as a route it added (applied or a peer endpoint) and names the gateway it added it through (its `applied_gw` pair, or the gateway of the last settled run for a record written before pairs existed), and nil otherwise. A delete takes only a token, so a route ukai did not create (another client's 0/1 or 128.0/1, a host routed by someone else, a host whose record is lost) cannot be named as a delete target.
+owned_route: the ownership token for `host`: {owner: :ukai, host:, gateway:} when `ownership.protected` (cfg[:protected]) does not list it and ukai's own record lists `host` as a route it added (applied or a peer endpoint) and names the gateway it added it through (its `applied_gw` pair, or the gateway of the last settled run for a record written before pairs existed), and nil otherwise. A delete takes only a token, so a route ukai did not create (another client's 0/1 or 128.0/1, a host routed by someone else, a host whose record is lost) cannot be named as a delete target.
 
     owned_route({applied: ["192.0.2.9"], applied_gw: [["192.0.2.9", "192.0.2.1"]]}, "192.0.2.9") #=> {owner: :ukai, host: "192.0.2.9", gateway: "192.0.2.1"}
     owned_route({applied: ["192.0.2.9"], applied_gw: [], record_gateway: "192.0.2.1"}, "192.0.2.9")[:gateway] #=> "192.0.2.1"
     owned_route({applied: [], applied_gw: [["192.0.2.9", "192.0.2.1"]]}, "192.0.2.9") #=> nil
     owned_route({applied: ["192.0.2.9"], applied_gw: []}, "192.0.2.9") #=> nil
     owned_route({applied: ["0/1"], applied_gw: [["0/1", "192.0.2.1"]]}, "0/1") #=> nil
+    owned_route({applied: ["192.0.2.9"], applied_gw: [["192.0.2.9", "192.0.2.1"]], protected: ["192.0.2.9"]}, "192.0.2.9") #=> nil
 """
 def owned_route(cfg, host)
   pairs = filter(
@@ -493,6 +494,7 @@ def owned_route(cfg, host)
   if string?(host) and
       ipv4?(host) and
       member?(host, mine) and
+      not member?(host, list_or_empty(cfg[:protected])) and
       string?(gw) and
       ipv4?(gw)
     {owner: :ukai, host:, gateway: gw}
@@ -1590,6 +1592,25 @@ def refused_deletes(o, cfg)
 end
 
 @doc """
+delete_refusals: why each host in the retract of `o` that ukai leaves alone is refused, naming the knob: one `ownership.protected` lists, or one ukai holds no record of adding (`ownership.require_record`).
+
+    delete_refusals({retract: {hosts: ["0/1", "192.0.2.9"]}}, {protected: ["0/1"]}) #=> ["0/1: ownership.protected lists it, so ukai never deletes it", "192.0.2.9: ownership.require_record: ukai holds no record of adding it"]
+    delete_refusals({kind: :noop}, {}) #=> []
+"""
+def delete_refusals(o, cfg)
+  map(
+    fn(h)
+      if member?(h, list_or_empty(cfg[:protected]))
+        "#{h}: ownership.protected lists it, so ukai never deletes it"
+      else
+        "#{h}: ownership.require_record: ukai holds no record of adding it"
+      end
+    end,
+    refused_deletes(o, cfg)
+  )
+end
+
+@doc """
 next_applied_gw: the [host, gateway] record of the routes this side holds after a run. A dry run or a failure keeps it; a bypass records the gateway of each host it adds; a held host keeps its pair, and one with no pair yet takes the record's fallback gateway, so every host ukai holds has the gateway it was added through.
 
     next_applied_gw([["a", "g0"]], {kind: :bypass, routes: {gateway: "g1", add: ["b"]}}, [], false, ["a", "b"], "") #=> [["a", "g0"], ["b", "g1"]]
@@ -1861,22 +1882,313 @@ def read_applied(path)
 end
 
 @doc """
-tunables: the settings ukai reads through settei: whether peer endpoints join the bypass; whether blocked egress under a full tunnel carries the overlay through the tunnel instead of refusing (UKAI_CARRY, off by default); whether that refusal reads as an expected mode in the beat rather than a failure (UKAI_BLOCKED_EGRESS_EXPECTED, on by default); how many losses of its routes inside the window refuse the bypass until the window passes; whether a settled network change restarts the overlay, after how many runs and how long after the last restart, how many restarts in an hour degrade the beat, and the systemctl that does it on nixos (UKAI_PEER_ENDPOINTS, UKAI_REWRITE_LIMIT, UKAI_REWRITE_WINDOW_S, UKAI_RESTART_ON_CHANGE, UKAI_SETTLE_RUNS, UKAI_RESTART_COOLDOWN_S, UKAI_RESTART_ALARM_PER_HOUR, UKAI_SYSTEMCTL).
+settings_model: the settei core model of the settings ukai reads on every run: whether peer endpoints join the bypass; whether blocked egress under a full tunnel carries the overlay through the tunnel instead of refusing (UKAI_CARRY, off by default); whether that refusal reads as an expected mode in the beat rather than a failure (UKAI_BLOCKED_EGRESS_EXPECTED, on by default); how many losses of its routes inside the window refuse the bypass until the window passes; whether a settled network change restarts the overlay, after how many runs and how long after the last restart, how many restarts in an hour degrade the beat, and the systemctl that does it on nixos (UKAI_PEER_ENDPOINTS, UKAI_REWRITE_LIMIT, UKAI_REWRITE_WINDOW_S, UKAI_RESTART_ON_CHANGE, UKAI_SETTLE_RUNS, UKAI_RESTART_COOLDOWN_S, UKAI_RESTART_ALARM_PER_HOUR, UKAI_SYSTEMCTL); and the ownership group (UKAI_OWNERSHIP__PROTECTED, UKAI_OWNERSHIP__REQUIRE_RECORD), both reload class hot.
+
+    settei::defaults_of(settings_model)[:ownership] #=> {protected: "0/1,128.0/1", require_record: true}
+"""
+def settings_model()
+  {
+    peer_endpoints: settei::knob(
+      true,
+      {doc: "whether each peer's public IPv4 endpoint joins the bypass"}
+    ),
+    carry: settei::knob(
+      false,
+      {
+        doc: "whether blocked egress under a full tunnel carries the overlay through the tunnel"
+      }
+    ),
+    blocked_egress_expected: settei::knob(
+      true,
+      {doc: "whether blocked egress with carry off reads as an expected mode"}
+    ),
+    rewrite_limit: settei::knob(
+      3,
+      {doc: "losses of ukai's routes inside the window that refuse the bypass"}
+    ),
+    rewrite_window_s: settei::knob(
+      900,
+      {doc: "the window the losses are counted in", unit: "seconds"}
+    ),
+    restart_on_change: settei::knob(
+      true,
+      {doc: "whether a settled network change restarts the overlay"}
+    ),
+    settle_runs: settei::knob(
+      2,
+      {doc: "runs a network change holds before it counts as settled"}
+    ),
+    restart_cooldown_s: settei::knob(
+      600,
+      {doc: "the least time between two restarts", unit: "seconds"}
+    ),
+    restart_alarm_per_hour: settei::knob(
+      4,
+      {doc: "restarts in an hour that degrade the beat"}
+    ),
+    systemctl: settei::knob(
+      "systemctl",
+      {doc: "the systemctl that restarts the overlay on nixos"}
+    ),
+    ownership: {
+      protected: settei::knob(
+        "0/1,128.0/1",
+        {
+          doc: "route destinations ukai never deletes, comma separated, checked in addition to the hard ownership rule"
+        }
+      ),
+      require_record: settei::knob(
+        true,
+        {
+          doc: "only a route in ukai's own record may be deleted; the hard rule already requires it, so false is refused"
+        }
+      )
+    }
+  }
+end
+
+@doc """
+live_rules: the reload class of ukai's settings: every one is hot, read again on the next run.
+
+    first(live_rules)[:class] #=> :hot
+"""
+def live_rules()
+  [settei::live::rule("", :hot)]
+end
+
+@doc """
+tunables: the defaults of settings_model as flat fields, each dotted key to its value.
 
     tunables["rewrite_limit"] #=> 3
+    tunables["ownership.protected"] #=> "0/1,128.0/1"
 """
 def tunables()
+  settei::flat_fields(settings_model, settei::defaults_of(settings_model))
+end
+
+@doc """
+destination?: whether `d` names a route destination: an IPv4 host, or a network as netstat prints one (one to four octets, a slash and a prefix length of 32 or less).
+
+    map(destination?, %w[192.0.2.9 0/1 128.0/1 10.1/16 banana 1/33 0/1/2]) #=> [true, true, true, true, false, false, false]
+"""
+def destination?(d)
+  ps = split(d, "/")
+  if size(ps) == 1
+    ipv4?(d)
+  elsif size(ps) == 2
+    net = split(ps[0], ".")
+    size(net) <= 4 and
+      every_octet(net) and
+      octet?(ps[1]) and
+      to_int(ps[1]) <= 32
+  else
+    false
+  end
+end
+
+@doc """
+destinations_of: the destinations an `ownership.protected` text lists, comma separated with blanks dropped; nil when it is not text or any entry is no destination.
+
+    destinations_of("0/1, 128.0/1,") #=> ["0/1", "128.0/1"]
+    destinations_of("0/1,banana") #=> nil
+    destinations_of(5) #=> nil
+"""
+def destinations_of(text)
+  if string?(text)
+    ds = filter((d) -> not is_empty(d), map(blue::trim, split(text, ",")))
+    if is_empty(filter((d) -> not destination?(d), ds))
+      ds
+    end
+  end
+end
+
+@doc """
+ownership_of: the ownership rule a settled record asks for: the protected destinations, and require_record, which is always true because ukai's hard rule deletes only a route in its own record whatever the setting says.
+
+    ownership_of({ownership: {protected: "0/1", require_record: true}}) #=> {protected: ["0/1"], require_record: true}
+    ownership_of({}) #=> {protected: [], require_record: true}
+"""
+def ownership_of(settings)
   {
-    "peer_endpoints" => true,
-    "carry" => false,
-    "blocked_egress_expected" => true,
-    "rewrite_limit" => 3,
-    "rewrite_window_s" => 900,
-    "restart_on_change" => true,
-    "settle_runs" => 2,
-    "restart_cooldown_s" => 600,
-    "restart_alarm_per_hour" => 4,
-    "systemctl" => "systemctl"
+    protected: destinations_of(
+      settei::doc_at(settings, %i[ownership protected])
+    ) or [],
+    require_record: true
+  }
+end
+
+@doc """
+with_ownership: `cfg` with the ownership rule of a settled record.
+
+    with_ownership({}, {ownership: {protected: "0/1"}})[:protected] #=> ["0/1"]
+"""
+def with_ownership(cfg, settings)
+  reduce(
+    (c, kv) -> assoc(c, kv[0], kv[1]),
+    cfg,
+    map_entries(ownership_of(settings))
+  )
+end
+
+@doc """
+ownership_faults: the refusals of the ownership values a settle settled: a protected text with an entry that is no destination, and require_record false, which would loosen the hard rule. Each names its knob.
+
+    map((f) -> f[:key], ownership_faults({config: {ownership: {protected: "x", require_record: false}}, sources: {}})) #=> ["ownership.protected", "ownership.require_record"]
+"""
+def ownership_faults(settled)
+  c = settled[:config]
+  text = settei::doc_at(c, %i[ownership protected])
+  bad = filter(
+    (d) -> not is_empty(d) and not destination?(d),
+    map(blue::trim, split(text, ","))
+  )
+  filter(
+    (f) -> not f.nil?,
+    [
+      if destinations_of(text).nil?
+        settei::fault(
+          "ownership.protected",
+          settled[:sources]["ownership.protected"],
+          kyohi::refusal(
+            :not_a_destination,
+            "ownership.protected lists #{join(bad, ", ")}, which is no route destination"
+          )
+        )
+      end,
+      if settei::doc_at(c, %i[ownership require_record]) == false
+        settei::fault(
+          "ownership.require_record",
+          settled[:sources]["ownership.require_record"],
+          kyohi::refusal(
+            :loosens_hard_rule,
+            "ownership.require_record false would loosen ukai's hard rule, which deletes only a route in its own record"
+          )
+        )
+      end
+    ]
+  )
+end
+
+@doc """
+layer_rank: the order of settei's layers, the default lowest.
+
+    map(layer_rank, %i[default file env flag]) #=> [0, 1, 2, 3]
+"""
+def layer_rank(layer)
+  index_of(%i[default file env flag], layer) or 0
+end
+
+@doc """
+held_back: whether a refusal leaves its key on a value from below the refused layer, so the last good value stands instead; a refusal ukai makes of a settled value always does.
+
+    held_back({key: "carry", layer: :file}, {"carry" => :default}) #=> true
+    held_back({key: "carry", layer: :file}, {"carry" => :env}) #=> false
+"""
+def held_back(fault, sources)
+  layer_rank(get(sources, fault[:key]) or :default) <= layer_rank(fault[:layer])
+end
+
+@doc """
+kept_good: a fresh settle with every refused key that fell back put back to its value in `prev`, the last good record.
+
+    kept_good({config: {carry: false}, sources: {"carry" => :default}}, [{key: "carry", layer: :file}], {carry: true}) #=> {carry: true}
+"""
+def kept_good(fresh, faults, prev)
+  reduce(
+    fn(c, r)
+      key = settei::dotted_key(r[:path])
+      hit = find(faults, (f) -> f[:key] == key)
+      if hit != nil and
+          (
+            member?(hit[:kind], %i[not_a_destination loosens_hard_rule]) or
+            held_back(hit, fresh[:sources])
+          )
+        settei::put_in(c, r[:path], settei::doc_at(prev, r[:path]))
+      else
+        c
+      end
+    end,
+    fresh[:config],
+    settei::knobs(settings_model)
+  )
+end
+
+@doc """
+live_start: ukai's live settings at the start of a run, from the last good settings and generation its state document `last` kept (as read_state reads it) (the defaults and generation 0 with none), so a run's tick sees what moved since the last run.
+
+    live_start(nil)[:generation] #=> 0
+"""
+def live_start(last)
+  doc = if last != nil
+    json_read(json_stringify(last))
+  end
+  kept = settei::doc_at(doc, %i[config settled])
+  gen = settei::doc_at(doc, %i[config generation])
+  base = if integer?(gen)
+    gen
+  else
+    0
+  end
+  r = settei::start(
+    "ukai",
+    settings_model,
+    {read: () -> {doc: kept, lookup: settei::no_env}, schema: live_rules}
+  )
+  {running: r, base:, generation: base, changes: [], refusals: []}
+end
+
+@doc """
+live_tick: one settle of ukai's settings through settei::tick: `read` answers the config file and environment; a refused value is refused for its key alone, naming its knob, and its last good value stays; a moved setting is a new generation. Answers the live settings with the changes and refusals of this tick.
+"""
+def live_tick(live, read, at)
+  src = read()
+  fresh = settei::settle(
+    "ukai",
+    settings_model,
+    settei::split_doc(src[:doc])[:app],
+    src[:lookup],
+    {}
+  )
+  faults = append(fresh[:refusals], ownership_faults(fresh))
+  good = kept_good(fresh, faults, settings_of(live))
+  t = settei::tick(
+    assoc(live[:running], :read, () -> {doc: good, lookup: settei::no_env}),
+    at
+  )
+  m = settei::running_machine(t[:running])
+  {
+    running: t[:running],
+    base: live[:base],
+    generation: live[:base] + settei::live::live_generation(m),
+    changes: map(
+      (c) -> assoc(c, :source, get(fresh[:sources], c[:key])),
+      t[:changes]
+    ),
+    refusals: faults
+  }
+end
+
+@doc """
+settings_of: the settled record a live settings holds now.
+"""
+def settings_of(live)
+  settei::running_config(live[:running])
+end
+
+@doc """
+live_record: what a run keeps of its settings in its state document: the generation, the settled record the next run starts from, and this run's changes and refusals as text.
+
+    live_record(live_start(nil))[:generation] #=> 0
+"""
+def live_record(live)
+  {
+    generation: live[:generation],
+    settled: settings_of(live),
+    changes: map(
+      (c) -> "#{c[:key]}: #{c[:from]} -> #{c[:to]} (#{to_s(c[:source])})",
+      live[:changes]
+    ),
+    refusals: map((f) -> "#{f[:key]}: #{f[:why]}", live[:refusals])
   }
 end
 
@@ -1895,8 +2207,14 @@ def platform_of(name)
 end
 
 def config()
-  tuned = settei::read("ukai", tunables)
-  {
+  state_path = getenv("UKAI_STATE", "/var/run/ukai/state.json")
+  live = live_tick(
+    live_start(read_state(state_path)),
+    settei::host_read("ukai"),
+    now_ms
+  )
+  tuned = settings_of(live)
+  base = {
     platform: platform_of(getenv("UKAI_PLATFORM", "darwin")),
     corp_pattern: getenv("UKAI_CORP_PATTERN", "utun"),
     control_host: getenv("UKAI_CONTROL_HOST", "controlplane.tailscale.com"),
@@ -1908,19 +2226,21 @@ def config()
     getent: getenv("UKAI_GETENT", "getent"),
     table: to_int(getenv("UKAI_TABLE", "5280")),
     priority: to_int(getenv("UKAI_PRIORITY", "5200")),
-    peers: tuned["peer_endpoints"],
-    carry: tuned["carry"],
-    blocked_egress_expected: tuned["blocked_egress_expected"],
-    rewrite_limit: tuned["rewrite_limit"],
-    rewrite_window_ms: tuned["rewrite_window_s"] * 1000,
-    restart_on_change: tuned["restart_on_change"],
-    settle_runs: tuned["settle_runs"],
-    restart_cooldown_ms: tuned["restart_cooldown_s"] * 1000,
-    restart_alarm: tuned["restart_alarm_per_hour"],
-    systemctl: tuned["systemctl"],
+    peers: tuned[:peer_endpoints],
+    carry: tuned[:carry],
+    blocked_egress_expected: tuned[:blocked_egress_expected],
+    rewrite_limit: tuned[:rewrite_limit],
+    rewrite_window_ms: tuned[:rewrite_window_s] * 1000,
+    restart_on_change: tuned[:restart_on_change],
+    settle_runs: tuned[:settle_runs],
+    restart_cooldown_ms: tuned[:restart_cooldown_s] * 1000,
+    restart_alarm: tuned[:restart_alarm_per_hour],
+    systemctl: tuned[:systemctl],
     dry_run: getenv("UKAI_DRY_RUN", "1") != "0",
-    state_path: getenv("UKAI_STATE", "/var/run/ukai/state.json")
+    state_path:,
+    live: live_record(live)
   }
+  with_ownership(base, tuned)
 end
 
 @doc """
@@ -2126,7 +2446,9 @@ def run(cfg)
       cfg2[:dry_run],
       s[:iface_addr],
       applied
-    )
+    ),
+    refused_why: delete_refusals(o, cfg2),
+    config: cfg2[:live]
   }
   persist(
     [
@@ -2768,6 +3090,17 @@ test "ownership: a delete aimed at a route ukai did not create is refused before
   assert retract_plan(foreign, record) == []
   assert refused_deletes(foreign, record) == %w[0/1 128.0/1]
   assert owned_route(owning({}, ["0/1"], "192.0.2.1"), "0/1").nil?
+  assert next_applied_gw(
+    [],
+    {kind: :noop},
+    [],
+    false,
+    ["192.0.2.9"],
+    "192.0.2.1"
+  ) == [%w[192.0.2.9 192.0.2.1]]
+  assert next_applied_gw([], {kind: :noop}, [], false, ["192.0.2.9"], "") == []
+  assert next_applied_gw([%w[a g0]], {kind: :noop}, [], true, [], "g1") ==
+    [%w[a g0]]
   lost = {kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}}
   assert retract_plan(lost, {applied: [], applied_gw: []}) == []
   assert retract_plan(lost, {applied: ["192.0.2.9"], applied_gw: []}) == []
@@ -2787,6 +3120,258 @@ test "ownership: a delete aimed at a route ukai did not create is refused before
       %w[ip -4 route del 192.0.2.9/32 via 192.0.2.1 table 5280],
       %w[ip -4 rule del to 192.0.2.9/32 lookup 5280 priority 5200]
     ]
+end
+
+@doc """
+fed: a config source for one tick: `doc` as the config file and `pairs` as the environment.
+
+    fed(nil, {})()[:doc] #=> nil
+"""
+def fed(doc, pairs)
+  () -> {doc:, lookup: settei::env_of(pairs)}
+end
+
+@doc """
+retract_cases: retracts and ownership records the ownership locks run over: foreign halves, a host with no record, a record written before pairs, a lost gateway, nixos policy routing and no retract.
+
+    size(retract_cases) #=> 6
+"""
+def retract_cases()
+  gw = "192.0.2.1"
+  rec = owning({}, %w[192.0.2.9 192.0.2.10], gw)
+  [
+    [
+      {
+        kind: :noop,
+        retract: {backend: :darwin, hosts: %w[0/1 128.0/1 192.0.2.9]}
+      },
+      rec
+    ],
+    [
+      {
+        kind: :noop,
+        retract: {backend: :darwin, hosts: %w[192.0.2.9 192.0.2.10 192.0.2.11]}
+      },
+      rec
+    ],
+    [
+      {kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}},
+      {applied: ["192.0.2.9"], applied_gw: [], record_gateway: gw}
+    ],
+    [
+      {kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}},
+      {applied: ["192.0.2.9"], applied_gw: []}
+    ],
+    [
+      {
+        kind: :noop,
+        retract: {
+          backend: :nixos,
+          hosts: %w[192.0.2.9 0/1 128.0/1],
+          table: 5280,
+          priority: 5200
+        }
+      },
+      assoc(rec, :ip, "ip")
+    ],
+    [{kind: :noop}, rec]
+  ]
+end
+
+test "ownership defaults are today's: the default protected list and require_record leave every plan and refused delete as it was"
+  d = settei::defaults_of(settings_model)
+  assert d[:ownership] == {protected: "0/1,128.0/1", require_record: true}
+  assert ownership_of(d) == {protected: %w[0/1 128.0/1], require_record: true}
+  plans = map(
+    fn(c)
+      [
+        retract_plan(c[0], with_ownership(c[1], d)),
+        refused_deletes(c[0], with_ownership(c[1], d))
+      ]
+    end,
+    retract_cases
+  )
+  assert plans ==
+    map(
+      (c) -> [retract_plan(c[0], c[1]), refused_deletes(c[0], c[1])],
+      retract_cases
+    )
+  assert plans ==
+    [
+      [[%w[/sbin/route -n delete -host 192.0.2.9 192.0.2.1]], %w[0/1 128.0/1]],
+      [
+        [
+          %w[/sbin/route -n delete -host 192.0.2.9 192.0.2.1],
+          %w[/sbin/route -n delete -host 192.0.2.10 192.0.2.1]
+        ],
+        ["192.0.2.11"]
+      ],
+      [[%w[/sbin/route -n delete -host 192.0.2.9 192.0.2.1]], []],
+      [[], ["192.0.2.9"]],
+      [
+        [
+          %w[ip -4 route del 192.0.2.9/32 via 192.0.2.1 table 5280],
+          %w[ip -4 rule del to 192.0.2.9/32 lookup 5280 priority 5200]
+        ],
+        %w[0/1 128.0/1]
+      ],
+      [[], []]
+    ]
+  assert tunables ==
+    {
+      "blocked_egress_expected" => true,
+      "carry" => false,
+      "ownership.protected" => "0/1,128.0/1",
+      "ownership.require_record" => true,
+      "peer_endpoints" => true,
+      "restart_alarm_per_hour" => 4,
+      "restart_cooldown_s" => 600,
+      "restart_on_change" => true,
+      "rewrite_limit" => 3,
+      "rewrite_window_s" => 900,
+      "settle_runs" => 2,
+      "systemctl" => "systemctl"
+    }
+  quiet = live_tick(live_start(nil), fed(nil, {}), 0)
+  assert settings_of(quiet) == d
+  assert quiet[:generation] == 0
+  assert quiet[:refusals] == []
+end
+
+test "a destination added to ownership.protected is refused before any command runs, with a reason naming the knob"
+  rec = owning({}, %w[192.0.2.9 192.0.2.10], "192.0.2.1")
+  guarded = with_ownership(
+    rec,
+    settei::put_in(
+      settei::defaults_of(settings_model),
+      %i[ownership protected],
+      "0/1,128.0/1,192.0.2.9"
+    )
+  )
+  o = {
+    kind: :noop,
+    retract: {backend: :darwin, hosts: %w[192.0.2.9 192.0.2.10 192.0.2.11]}
+  }
+  assert owned_route(guarded, "192.0.2.9").nil?
+  assert retract_plan(o, guarded) ==
+    [%w[/sbin/route -n delete -host 192.0.2.10 192.0.2.1]]
+  assert refused_deletes(o, guarded) == %w[192.0.2.9 192.0.2.11]
+  assert delete_refusals(o, guarded) ==
+    [
+      "192.0.2.9: ownership.protected lists it, so ukai never deletes it",
+      "192.0.2.11: ownership.require_record: ukai holds no record of adding it"
+    ]
+  nix = {
+    kind: :noop,
+    retract: {
+      backend: :nixos,
+      hosts: %w[192.0.2.9 192.0.2.10],
+      table: 5280,
+      priority: 5200
+    }
+  }
+  assert retract_plan(nix, assoc(guarded, :ip, "ip")) ==
+    [
+      %w[ip -4 route del 192.0.2.10/32 via 192.0.2.1 table 5280],
+      %w[ip -4 rule del to 192.0.2.10/32 lookup 5280 priority 5200]
+    ]
+end
+
+test "a config change between two ticks takes effect on the next tick with no restart, and the next run starts from the generation it left"
+  one = live_tick(live_start(nil), fed(nil, {}), 0)
+  assert one[:generation] == 0
+  assert ownership_of(settings_of(one))[:protected] == %w[0/1 128.0/1]
+  two = live_tick(
+    one,
+    fed(nil, {"UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9"}),
+    1
+  )
+  assert two[:generation] == 1
+  assert settei::live::live_generation(
+    settei::running_machine(two[:running])
+  ) == 1
+  assert two[:changes] ==
+    [
+      {
+        key: "ownership.protected",
+        from: "0/1,128.0/1",
+        to: "0/1,128.0/1,192.0.2.9",
+        source: :env
+      }
+    ]
+  assert ownership_of(settings_of(two))[:protected] == %w[0/1 128.0/1 192.0.2.9]
+  one_host = {kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}}
+  assert retract_plan(
+    one_host,
+    with_ownership(owning({}, ["192.0.2.9"], "192.0.2.1"), settings_of(two))
+  ) == []
+  file = json_read("{\"ownership\":{\"protected\":\"0/1\"}}")
+  three = live_tick(two, fed(file, {}), 2)
+  assert three[:generation] == 2
+  assert ownership_of(settings_of(three))[:protected] == ["0/1"]
+  next_run = live_start(
+    json_parse(json_stringify({config: live_record(three)}))
+  )
+  again = live_tick(next_run, fed(file, {}), 3)
+  assert again[:generation] == 2
+  assert again[:changes] == []
+  assert ownership_of(settings_of(again))[:protected] == ["0/1"]
+end
+
+test "a bad ownership value is refused for that key alone, naming the knob, and the last good value stays"
+  kept = %w[0/1 128.0/1 192.0.2.9]
+  good = live_tick(
+    live_start(nil),
+    fed(nil, {"UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9"}),
+    0
+  )
+  assert good[:generation] == 1
+  listed = live_tick(
+    good,
+    fed(
+      json_read("{\"ownership\":{\"protected\":[\"0/1\"]},\"carry\":true}"),
+      {}
+    ),
+    1
+  )
+  assert ownership_of(settings_of(listed))[:protected] == kept
+  assert settings_of(listed)[:carry] == true
+  assert listed[:generation] == 2
+  assert map((f) -> f[:key], listed[:refusals]) == ["ownership.protected"]
+  garbled = live_tick(
+    good,
+    fed(nil, {"UKAI_OWNERSHIP__PROTECTED" => "0/1,banana"}),
+    1
+  )
+  assert ownership_of(settings_of(garbled))[:protected] == kept
+  assert garbled[:generation] == 1
+  assert map((f) -> f[:key], garbled[:refusals]) == ["ownership.protected"]
+  assert contains?(first(garbled[:refusals])[:why], "banana")
+  loosened = live_tick(
+    good,
+    fed(
+      nil,
+      {
+        "UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9",
+        "UKAI_OWNERSHIP__REQUIRE_RECORD" => "false"
+      }
+    ),
+    1
+  )
+  assert settings_of(loosened)[:ownership][:require_record] == true
+  assert loosened[:generation] == 1
+  assert map((f) -> f[:key], loosened[:refusals]) ==
+    ["ownership.require_record"]
+  assert contains?(first(loosened[:refusals])[:why], "ownership.require_record")
+  over = live_tick(
+    good,
+    fed(
+      json_read("{\"ownership\":{\"protected\":5}}"),
+      {"UKAI_OWNERSHIP__PROTECTED" => "0/1"}
+    ),
+    1
+  )
+  assert ownership_of(settings_of(over))[:protected] == ["0/1"]
 end
 
 test "a move between networks with no corporate tunnel retracts every route this side applied through the old gateway, and only those"

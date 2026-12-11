@@ -338,7 +338,61 @@
   {
     "name": "the run ignores the expected setting",
     "file": "ukai.b",
-    "find": "    \"blocked_egress_expected\" => true,\n",
-    "replace": "    \"blocked_egress_expected\" => false,\n"
+    "find": "    blocked_egress_expected: settei::knob(\n      true,\n",
+    "replace": "    blocked_egress_expected: settei::knob(\n      false,\n"
+  },
+  {
+    "name": "a protected destination is deleted anyway",
+    "file": "ukai.b",
+    "find": "      not member?(host, list_or_empty(cfg[:protected])) and\n",
+    "replace": "      true and\n"
+  },
+  {
+    "name": "a protected text with no destination is accepted",
+    "file": "ukai.b",
+    "find": "    if is_empty(filter((d) -> not destination?(d), ds))\n",
+    "replace": "    if true\n"
+  },
+  {
+    "name": "require_record false loosens the hard rule",
+    "file": "ukai.b",
+    "find": "      if settei::doc_at(c, %i[ownership require_record]) == false\n",
+    "replace": "      if false\n"
+  },
+  {
+    "name": "a refused key falls back to its default",
+    "file": "ukai.b",
+    "find": "        settei::put_in(c, r[:path], settei::doc_at(prev, r[:path]))\n",
+    "replace": "        c\n"
+  },
+  {
+    "name": "a refusal below the layer that set the key holds the last good value",
+    "file": "ukai.b",
+    "find": "  layer_rank(get(sources, fault[:key]) or :default) <= layer_rank(fault[:layer])\n",
+    "replace": "  true\n"
+  },
+  {
+    "name": "the default protected list loses a half",
+    "file": "ukai.b",
+    "find": "        \"0/1,128.0/1\",\n",
+    "replace": "        \"0/1\",\n"
+  },
+  {
+    "name": "a run forgets the last run's generation",
+    "file": "ukai.b",
+    "find": "    generation: live[:base] + settei::live::live_generation(m),\n",
+    "replace": "    generation: settei::live::live_generation(m),\n"
+  },
+  {
+    "name": "a moved setting never reaches the machine",
+    "file": "ukai.b",
+    "find": "  good = kept_good(fresh, faults, settings_of(live))\n",
+    "replace": "  good = settings_of(live)\n"
+  },
+  {
+    "name": "a protected refusal names the record knob",
+    "file": "ukai.b",
+    "find": "        \"#{h}: ownership.protected lists it, so ukai never deletes it\"\n",
+    "replace": "        \"#{h}: ownership.require_record: ukai holds no record of adding it\"\n"
   }
 ]
