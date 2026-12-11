@@ -471,12 +471,71 @@ def route_add_argv(host, gateway)
 end
 
 @doc """
-route_delete_argv: the darwin `route` argv that deletes the host route to `host`.
+owned_route: the ownership token for `host`: {owner: :ukai, host:, gateway:} when ukai's own record lists `host` as a route it added (applied or a peer endpoint) and names the gateway it added it through (its `applied_gw` pair, or the gateway of the last settled run for a record written before pairs existed), and nil otherwise. A delete takes only a token, so a route ukai did not create (another client's 0/1 or 128.0/1, a host routed by someone else, a host whose record is lost) cannot be named as a delete target.
 
-    route_delete_argv("192.0.2.9") #=> ["/sbin/route", "-n", "delete", "-host", "192.0.2.9"]
+    owned_route({applied: ["192.0.2.9"], applied_gw: [["192.0.2.9", "192.0.2.1"]]}, "192.0.2.9") #=> {owner: :ukai, host: "192.0.2.9", gateway: "192.0.2.1"}
+    owned_route({applied: ["192.0.2.9"], applied_gw: [], record_gateway: "192.0.2.1"}, "192.0.2.9")[:gateway] #=> "192.0.2.1"
+    owned_route({applied: [], applied_gw: [["192.0.2.9", "192.0.2.1"]]}, "192.0.2.9") #=> nil
+    owned_route({applied: ["192.0.2.9"], applied_gw: []}, "192.0.2.9") #=> nil
+    owned_route({applied: ["0/1"], applied_gw: [["0/1", "192.0.2.1"]]}, "0/1") #=> nil
 """
-def route_delete_argv(host)
-  ["/sbin/route", "-n", "delete", "-host", host]
+def owned_route(cfg, host)
+  pairs = filter(
+    (p) -> list?(p) and size(p) == 2 and p[0] == host,
+    list_or_empty(cfg[:applied_gw])
+  )
+  gw = if not is_empty(pairs)
+    first(pairs)[1]
+  else
+    cfg[:record_gateway]
+  end
+  mine = append(list_or_empty(cfg[:applied]), list_or_empty(cfg[:peer_applied]))
+  if string?(host) and
+      ipv4?(host) and
+      member?(host, mine) and
+      string?(gw) and
+      ipv4?(gw)
+    {owner: :ukai, host:, gateway: gw}
+  end
+end
+
+def list_or_empty(x)
+  if list?(x)
+    x
+  else
+    []
+  end
+end
+
+@doc """
+owned?: whether `t` is an ownership token from owned_route.
+
+    owned?({owner: :ukai, host: "192.0.2.9", gateway: "192.0.2.1"}) #=> true
+    owned?("0/1") #=> false
+"""
+def owned?(t)
+  map?(t) and
+    t[:owner] == :ukai and
+    string?(t[:host]) and
+    ipv4?(t[:host]) and
+    string?(t[:gateway]) and
+    ipv4?(t[:gateway])
+end
+
+def must_own(t)
+  if not owned?(t)
+    raise(:foreign_route, "ukai deletes only a route it created: #{to_s(t)}")
+  end
+end
+
+@doc """
+route_delete_argv: the darwin `route` argv that deletes the host route an ownership token names, through the gateway ukai added it through. Anything but a token raises :foreign_route before any command runs.
+
+    route_delete_argv({owner: :ukai, host: "192.0.2.9", gateway: "192.0.2.1"}) #=> ["/sbin/route", "-n", "delete", "-host", "192.0.2.9", "192.0.2.1"]
+"""
+def route_delete_argv(t)
+  must_own(t)
+  ["/sbin/route", "-n", "delete", "-host", t[:host], t[:gateway]]
 end
 
 def dscacheutil_argv(name)
@@ -522,12 +581,23 @@ def ip_table_argv(ip, table)
 end
 
 @doc """
-ip_route_del_argv: the `ip route` argv that deletes the host route to `host` from `table`.
+ip_route_del_argv: the `ip route` argv that deletes, from `table`, the host route an ownership token names, through the gateway ukai added it through. Anything but a token raises :foreign_route before any command runs.
 
-    ip_route_del_argv("ip", "192.0.2.9", 52) #=> ["ip", "-4", "route", "del", "192.0.2.9/32", "table", "52"]
+    ip_route_del_argv("ip", {owner: :ukai, host: "192.0.2.9", gateway: "192.0.2.1"}, 52) #=> ["ip", "-4", "route", "del", "192.0.2.9/32", "via", "192.0.2.1", "table", "52"]
 """
-def ip_route_del_argv(ip, host, table)
-  [ip, "-4", "route", "del", "#{host}/32", "table", to_s(table)]
+def ip_route_del_argv(ip, t, table)
+  must_own(t)
+  [
+    ip,
+    "-4",
+    "route",
+    "del",
+    "#{t[:host]}/32",
+    "via",
+    t[:gateway],
+    "table",
+    to_s(table)
+  ]
 end
 
 @doc """
@@ -1464,31 +1534,112 @@ def plan(o, cfg)
 end
 
 @doc """
-retract_plan: the commands that take back the routes in the retract of `o`. On nixos each host gets a route delete and a rule delete; on darwin each host gets a route delete. With no retract the plan is empty.
+retract_plan: the commands that take back the routes in the retract of `o` that ukai owns (owned_route): on nixos a route delete and a rule delete each, on darwin a route delete each, all through the recorded gateway. A host ukai has no record of is never deleted (refused_deletes names it). With no retract the plan is empty.
 
-    retract_plan({kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}}, {}) #=> [["/sbin/route", "-n", "delete", "-host", "192.0.2.9"]]
+    retract_plan({kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}}, {applied: ["192.0.2.9"], applied_gw: [["192.0.2.9", "192.0.2.1"]]}) #=> [["/sbin/route", "-n", "delete", "-host", "192.0.2.9", "192.0.2.1"]]
+    retract_plan({kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}}, {}) #=> []
     retract_plan({kind: :noop}, {}) #=> []
 """
 def retract_plan(o, cfg)
   rt = o[:retract]
   if rt.nil?
     []
-  elsif rt[:backend] == :nixos
-    reduce(
-      fn(acc, h)
-        append(
-          acc,
-          [
-            ip_route_del_argv(cfg[:ip], h, rt[:table]),
-            ip_rule_to_argv(cfg[:ip], "del", h, rt[:table], rt[:priority])
-          ]
-        )
-      end,
-      [],
-      rt[:hosts]
-    )
   else
-    map(route_delete_argv, rt[:hosts])
+    tokens = filter(
+      (t) -> not t.nil?,
+      map((h) -> owned_route(cfg, h), rt[:hosts])
+    )
+    if rt[:backend] == :nixos
+      reduce(
+        fn(acc, t)
+          append(
+            acc,
+            [
+              ip_route_del_argv(cfg[:ip], t, rt[:table]),
+              ip_rule_to_argv(
+                cfg[:ip],
+                "del",
+                t[:host],
+                rt[:table],
+                rt[:priority]
+              )
+            ]
+          )
+        end,
+        [],
+        tokens
+      )
+    else
+      map(route_delete_argv, tokens)
+    end
+  end
+end
+
+@doc """
+refused_deletes: the hosts in the retract of `o` that ukai holds no ownership record for, so it leaves them alone.
+
+    refused_deletes({retract: {hosts: ["0/1", "192.0.2.9"]}}, {applied: ["192.0.2.9"], applied_gw: [["192.0.2.9", "192.0.2.1"]]}) #=> ["0/1"]
+    refused_deletes({kind: :noop}, {}) #=> []
+"""
+def refused_deletes(o, cfg)
+  if o[:retract].nil?
+    []
+  else
+    filter((h) -> owned_route(cfg, h).nil?, o[:retract][:hosts])
+  end
+end
+
+@doc """
+next_applied_gw: the [host, gateway] record of the routes this side holds after a run. A dry run or a failure keeps it; a bypass records the gateway of each host it adds; a held host keeps its pair, and one with no pair yet takes the record's fallback gateway, so every host ukai holds has the gateway it was added through.
+
+    next_applied_gw([["a", "g0"]], {kind: :bypass, routes: {gateway: "g1", add: ["b"]}}, [], false, ["a", "b"], "") #=> [["a", "g0"], ["b", "g1"]]
+    next_applied_gw([], {kind: :noop}, [], false, ["a"], "g0") #=> [["a", "g0"]]
+    next_applied_gw([["a", "g0"]], {kind: :noop}, [], false, [], "g0") #=> []
+"""
+def next_applied_gw(prev, o, failed, dry_run, applied, fallback)
+  if dry_run or not is_empty(failed)
+    prev
+  else
+    added = if o[:kind] == :bypass
+      map((h) -> [h, o[:routes][:gateway]], o[:routes][:add])
+    else
+      []
+    end
+    fresh = map(first, added)
+    kept = filter(
+      fn(p)
+        list?(p) and
+          size(p) == 2 and
+          member?(p[0], applied) and
+          not member?(p[0], fresh)
+      end,
+      list_or_empty(prev)
+    )
+    named = append(map(first, kept), fresh)
+    filled = if string?(fallback) and not is_empty(fallback)
+      map((h) -> [h, fallback], filter((h) -> not member?(h, named), applied))
+    else
+      []
+    end
+    sort_keyed(
+      first,
+      filter((p) -> member?(p[0], applied), append(append(kept, added), filled))
+    )
+  end
+end
+
+@doc """
+record_gateway_of: the gateway of the last settled run, from the epoch a state document holds; "" when it names none. A record written before ukai kept [host, gateway] pairs falls back to it.
+
+    record_gateway_of("full|192.0.2.1|192.0.2.7|203.0.113.1") #=> "192.0.2.1"
+    record_gateway_of("") #=> ""
+"""
+def record_gateway_of(epoch)
+  parts = split(epoch, "|")
+  if size(parts) >= 2 and ipv4?(parts[1])
+    parts[1]
+  else
+    ""
   end
 end
 
@@ -1901,6 +2052,8 @@ def run(cfg)
       [:peer_applied, strings_of(last, "peers")],
       [:rewrites_ms, rewrites_of(last)],
       [:carried, get_str(last, "carried", "")],
+      [:applied_gw, listed(last, "applied_gw", list?)],
+      [:record_gateway, record_gateway_of(epoch_of(last)[:epoch])],
       [:now, now]
     ]
   )
@@ -1944,6 +2097,15 @@ def run(cfg)
       failed
     ),
     applied:,
+    applied_gw: next_applied_gw(
+      cfg2[:applied_gw],
+      o,
+      failed,
+      cfg2[:dry_run],
+      applied,
+      cfg2[:record_gateway]
+    ),
+    refused_deletes: refused_deletes(o, cfg2),
     carried: next_carried(cfg2[:carried], o, s[:site]),
     peers: next_peers(cfg2[:peer_applied], s[:peer_hosts], applied),
     rewrites_ms: next_rewrites(
@@ -2471,12 +2633,24 @@ test "carry: under a full tunnel that blocks egress, carry on takes back every o
     "full\tegress_blocked\tnone\tpresent\tresolved\tdarwin\tnone\tnone\ton"
   o = decide(s)
   assert outcome_label(o) == "carry+retract"
-  argvs = plan(o, on)
+  assert plan(o, on) == []
+  assert size(refused_deletes(o, on)) == 91
+  mine = owning(on, o[:retract][:hosts], "192.168.60.1")
+  argvs = plan(o, mine)
   assert size(argvs) == 91
   assert filter((a) -> a[2] != "delete", argvs) == []
-  assert not member?(%w[/sbin/route -n delete -host 203.0.113.50], argvs)
-  assert not member?(%w[/sbin/route -n delete -host 192.200.0.102], argvs)
-  assert member?(%w[/sbin/route -n delete -host 192.200.0.110], argvs)
+  assert not member?(
+    %w[/sbin/route -n delete -host 203.0.113.50 192.168.60.1],
+    argvs
+  )
+  assert not member?(
+    %w[/sbin/route -n delete -host 192.200.0.102 192.168.60.1],
+    argvs
+  )
+  assert member?(
+    %w[/sbin/route -n delete -host 192.200.0.110 192.168.60.1],
+    argvs
+  )
   assert next_applied([], o, [], false) == []
   off = assemble(cfg_for(:darwin, []), obs)
   assert outcome_label(decide(off)) == "refused:enforcement_blocks_egress"
@@ -2552,23 +2726,81 @@ def moved_applied()
   %w[192.200.0.102 199.38.181.93 5.161.218.233]
 end
 
+@doc """
+owning: `cfg` with an ownership record: `hosts` applied through `gateway`.
+
+    owning({}, ["192.0.2.9"], "192.0.2.1")[:applied_gw] #=> [["192.0.2.9", "192.0.2.1"]]
+"""
+def owning(cfg, hosts, gateway)
+  assoc(
+    assoc(cfg, :applied, hosts),
+    :applied_gw,
+    map((h) -> [h, gateway], hosts)
+  )
+end
+
+@doc """
+moved_deletes: the deletes of the site-move fixtures' routes, through `gateway`.
+
+    first(moved_deletes("192.0.2.1")) #=> ["/sbin/route", "-n", "delete", "-host", "192.200.0.102", "192.0.2.1"]
+"""
+def moved_deletes(gateway)
+  map(
+    (h) -> ["/sbin/route", "-n", "delete", "-host", h, gateway],
+    moved_applied
+  )
+end
+
+test "ownership: a delete aimed at a route ukai did not create is refused before any command, and a lost record licenses no delete by destination"
+  assert tesuto::raises?(:foreign_route, () -> route_delete_argv("0/1")) == true
+  assert tesuto::raises?(:foreign_route, () -> route_delete_argv("128.0/1")) ==
+    true
+  assert tesuto::raises?(
+    :foreign_route,
+    () -> route_delete_argv({host: "192.0.2.9", gateway: "192.0.2.1"})
+  ) == true
+  assert tesuto::raises?(
+    :foreign_route,
+    () -> ip_route_del_argv("ip", "192.0.2.9", 5280)
+  ) == true
+  foreign = {kind: :noop, retract: {backend: :darwin, hosts: %w[0/1 128.0/1]}}
+  record = owning({}, ["192.0.2.9"], "192.0.2.1")
+  assert retract_plan(foreign, record) == []
+  assert refused_deletes(foreign, record) == %w[0/1 128.0/1]
+  assert owned_route(owning({}, ["0/1"], "192.0.2.1"), "0/1").nil?
+  lost = {kind: :noop, retract: {backend: :darwin, hosts: ["192.0.2.9"]}}
+  assert retract_plan(lost, {applied: [], applied_gw: []}) == []
+  assert retract_plan(lost, {applied: ["192.0.2.9"], applied_gw: []}) == []
+  assert retract_plan(lost, record) ==
+    [%w[/sbin/route -n delete -host 192.0.2.9 192.0.2.1]]
+  nix = {
+    kind: :noop,
+    retract: {
+      backend: :nixos,
+      hosts: %w[192.0.2.9 0/1],
+      table: 5280,
+      priority: 5200
+    }
+  }
+  assert retract_plan(nix, assoc(record, :ip, "ip")) ==
+    [
+      %w[ip -4 route del 192.0.2.9/32 via 192.0.2.1 table 5280],
+      %w[ip -4 rule del to 192.0.2.9/32 lookup 5280 priority 5200]
+    ]
+end
+
 test "a move between networks with no corporate tunnel retracts every route this side applied through the old gateway, and only those"
   obs = measured(
     fairu::fixture("ukai", "netstat-site-moved.txt"),
     fairu::fixture("ukai", "netcheck-blocked.json")
   )
-  cfg = cfg_for(:darwin, moved_applied)
+  cfg = owning(cfg_for(:darwin, []), moved_applied, "192.168.50.1")
   s = assemble(cfg, obs)
   assert row_key(s) ==
     "absent\tunknown\tnone\tpresent\tresolved\tdarwin\tpresent\tnone\toff"
   o = decide(s)
   assert outcome_label(o) == "noop:no_corp_tunnel+retract"
-  assert plan(o, cfg) ==
-    [
-      %w[/sbin/route -n delete -host 192.200.0.102],
-      %w[/sbin/route -n delete -host 199.38.181.93],
-      %w[/sbin/route -n delete -host 5.161.218.233]
-    ]
+  assert plan(o, cfg) == moved_deletes("192.168.50.1")
   assert member?("203.0.113.7", o[:retract][:hosts]) == false
 end
 
@@ -2583,18 +2815,13 @@ test "a move between networks under a full tunnel retracts the old routes, then 
     )
   )
   obs = measured(text, fairu::fixture("ukai", "netcheck-blocked.json"))
-  cfg = cfg_for(:darwin, moved_applied)
+  cfg = owning(cfg_for(:darwin, []), moved_applied, "192.168.50.1")
   s = assemble(cfg, obs)
   assert s[:enforcement] == :unknown
   o = decide(s)
   assert outcome_label(o) == "bypass+retract"
   argvs = plan(o, cfg)
-  assert take(3, argvs) ==
-    [
-      %w[/sbin/route -n delete -host 192.200.0.102],
-      %w[/sbin/route -n delete -host 199.38.181.93],
-      %w[/sbin/route -n delete -host 5.161.218.233]
-    ]
+  assert take(3, argvs) == moved_deletes("192.168.50.1")
   assert member?(
     %w[/sbin/route -n add -host 199.38.181.93 192.168.60.1],
     argvs
@@ -2608,7 +2835,7 @@ test "a detour outlives no detour: with no corporate tunnel every route this sid
     "192.168.50.1",
     "192.168.60.1"
   )
-  cfg = cfg_for(:darwin, moved_applied)
+  cfg = owning(cfg_for(:darwin, []), moved_applied, "192.168.60.1")
   s = assemble(
     cfg,
     measured(text, fairu::fixture("ukai", "netcheck-blocked.json"))
@@ -2617,12 +2844,7 @@ test "a detour outlives no detour: with no corporate tunnel every route this sid
     "absent\tegress_blocked\tnone\tpresent\tresolved\tdarwin\tnone\tpresent\toff"
   o = decide(s)
   assert outcome_label(o) == "noop:no_corp_tunnel+retract"
-  assert plan(o, cfg) ==
-    [
-      %w[/sbin/route -n delete -host 192.200.0.102],
-      %w[/sbin/route -n delete -host 199.38.181.93],
-      %w[/sbin/route -n delete -host 5.161.218.233]
-    ]
+  assert plan(o, cfg) == moved_deletes("192.168.60.1")
   assert next_applied(moved_applied, o, [], false) == []
   full = concat(
     text,
@@ -2668,7 +2890,11 @@ test "an address change on the same gateway retracts every route this side added
       ]
     )
   )
-  cfg = assoc(cfg_for(:darwin, moved_applied), :applied_addr, "192.0.2.177")
+  cfg = assoc(
+    owning(cfg_for(:darwin, []), moved_applied, "192.168.60.1"),
+    :applied_addr,
+    "192.0.2.177"
+  )
   obs = measured(full, fairu::fixture("ukai", "netcheck-bypassed.json"))
   s = assemble(cfg, obs)
   assert s[:stale] == :present
@@ -2676,12 +2902,7 @@ test "an address change on the same gateway retracts every route this side added
   o = decide(s)
   assert outcome_label(o) == "bypass+retract"
   argvs = plan(o, cfg)
-  assert take(3, argvs) ==
-    [
-      %w[/sbin/route -n delete -host 192.200.0.102],
-      %w[/sbin/route -n delete -host 199.38.181.93],
-      %w[/sbin/route -n delete -host 5.161.218.233]
-    ]
+  assert take(3, argvs) == moved_deletes("192.168.60.1")
   assert member?(
     %w[/sbin/route -n add -host 199.38.181.93 192.168.60.1],
     argvs
@@ -2832,14 +3053,18 @@ test "nixos: a table route through an old gateway is retracted with its rule, th
     control: ok(["192.200.0.102"]),
     table: parse_ip_route(unlines(["199.38.181.93 via 192.168.50.1 dev eth0"]))
   }
-  cfg = assoc(assoc(cfg_for(:nixos, []), :corp_pattern, "ppp"), :ip, "/bin/ip")
+  cfg = owning(
+    assoc(assoc(cfg_for(:nixos, []), :corp_pattern, "ppp"), :ip, "/bin/ip"),
+    ["199.38.181.93"],
+    "192.168.50.1"
+  )
   s = assemble(cfg, obs)
   assert s[:stale] == :present
   o = decide(s)
   assert outcome_label(o) == "bypass+retract"
   assert take(2, plan(o, cfg)) ==
     [
-      %w[/bin/ip -4 route del 199.38.181.93/32 table 5280],
+      %w[/bin/ip -4 route del 199.38.181.93/32 via 192.168.50.1 table 5280],
       %w[/bin/ip -4 rule del to 199.38.181.93/32 lookup 5280 priority 5200]
     ]
   assert member?("199.38.181.93", o[:routes][:add]) == true
