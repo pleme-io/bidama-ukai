@@ -2,6 +2,12 @@
 
 Every bidama and level in this repository has a row here, carried from pleme-io/blue's `bidamas/NAMES.md` when the bidama moved.
 
+## Moved names
+
+| bidama | old | new | since |
+|---|---|---|---|
+| `ukai` | `list_or_empty` | `retsu::list_or_empty` | 0.1.0 |
+
 ## The ledger
 
 | name | kanji | gloss | swept | verdict | note |

@@ -7,11 +7,13 @@ ukai (迂回) — a detour: keep an overlay VPN reaching its control plane and r
 use("deeta", %i[as_json get_str])
 use("fairu")
 use("kyohi", %i[ok ok?])
-use("retsu", %i[first index_of is_empty last rest size])
+use("retsu", %i[first index_of is_empty last list_or_empty rest size])
 use("settei")
 use("shisutemu", %i[read_or status_of stderr_of stdout_of])
 use("shuugou", %i[as_set difference unique])
 use("tesuto")
+
+legacy_names("0.1.0", [%w[list_or_empty retsu::list_or_empty]])
 
 def axes()
   [
@@ -501,14 +503,6 @@ def owned_route(cfg, host)
   end
 end
 
-def list_or_empty(x)
-  if list?(x)
-    x
-  else
-    []
-  end
-end
-
 @doc """
 owned?: whether `t` is an ownership token from owned_route.
 
@@ -524,6 +518,11 @@ def owned?(t)
     ipv4?(t[:gateway])
 end
 
+@doc """
+must_own: the guard every delete argv runs first: nothing for an ownership token from owned_route, and a :foreign_route raise for anything else, so no command is built for a route ukai did not create.
+
+    must_own({owner: :ukai, host: "192.0.2.9", gateway: "192.0.2.1"}) #=> nil
+"""
 def must_own(t)
   if not owned?(t)
     raise(:foreign_route, "ukai deletes only a route it created: #{to_s(t)}")
@@ -2075,7 +2074,12 @@ layer_rank: the order of settei's layers, the default lowest.
     map(layer_rank, %i[default file env flag]) #=> [0, 1, 2, 3]
 """
 def layer_rank(layer)
-  index_of(%i[default file env flag], layer) or 0
+  i = index_of(%i[default file env flag], layer)
+  if i < 0
+    0
+  else
+    i
+  end
 end
 
 @doc """
@@ -2139,6 +2143,9 @@ end
 
 @doc """
 live_tick: one settle of ukai's settings through settei::tick: `read` answers the config file and environment; a refused value is refused for its key alone, naming its knob, and its last good value stays; a moved setting is a new generation. Answers the live settings with the changes and refusals of this tick.
+
+    live_tick(live_start(nil), fed(nil, {}), 0)[:generation] #=> 0
+    live_tick(live_start(nil), fed(nil, {"UKAI_CARRY" => "true"}), 0)[:generation] #=> 1
 """
 def live_tick(live, read, at)
   src = read()
@@ -2170,6 +2177,8 @@ end
 
 @doc """
 settings_of: the settled record a live settings holds now.
+
+    settings_of(live_start(nil))[:carry] #=> false
 """
 def settings_of(live)
   settei::running_config(live[:running])
@@ -3863,4 +3872,70 @@ test "a state document's lists: only the kept items, and [] for no document, no 
   assert listed(doc, "n", integer?) == []
   assert listed(doc, "none", string?) == []
   assert listed(nil, "peers", string?) == []
+end
+
+test "the ownership words: a token is owned and passes must_own, anything else raises :foreign_route"
+  t = {owner: :ukai, host: "192.0.2.9", gateway: "192.0.2.1"}
+  assert owned?(t) == true
+  assert must_own(t).nil?
+  assert owned?(assoc(t, :owner, :other)) == false
+  assert owned?(assoc(t, :gateway, "banana")) == false
+  assert owned?("0/1") == false
+  assert tesuto::raises?(:foreign_route, () -> must_own("0/1")) == true
+  assert tesuto::raises?(
+    :foreign_route,
+    () -> must_own(assoc(t, :host, nil))
+  ) == true
+  assert record_gateway_of("full|192.0.2.1|192.0.2.7|203.0.113.1") ==
+    "192.0.2.1"
+  assert record_gateway_of("full|banana") == ""
+  assert record_gateway_of("") == ""
+end
+
+test "the protected list: destinations parse or refuse whole, and a bad value is a fault naming its knob"
+  assert map(destination?, %w[192.0.2.9 0/1 128.0/1 10.1/16]) ==
+    [true, true, true, true]
+  assert map(destination?, %w[banana 1/33 0/1/2 300.1.1.1]) ==
+    [false, false, false, false]
+  assert destinations_of("0/1, 128.0/1,") == %w[0/1 128.0/1]
+  assert destinations_of("") == []
+  assert destinations_of("0/1,banana").nil?
+  assert destinations_of(5).nil?
+  d = settei::defaults_of(settings_model)
+  assert ownership_faults({config: d, sources: {}}) == []
+  faults = ownership_faults(
+    {
+      config: {ownership: {protected: "0/1,banana", require_record: false}},
+      sources: {"ownership.protected" => :env}
+    }
+  )
+  assert map((f) -> f[:key], faults) ==
+    %w[ownership.protected ownership.require_record]
+  assert contains?(first(faults)[:why], "banana")
+end
+
+test "the last good value: layers rank default to flag, a refusal from at or above the source holds back, and kept_good puts the last good value back"
+  assert map(layer_rank, %i[default file env flag]) == [0, 1, 2, 3]
+  assert layer_rank(:elsewhere) == 0
+  assert held_back({key: "carry", layer: :file}, {"carry" => :default}) == true
+  assert held_back({key: "carry", layer: :file}, {"carry" => :file}) == true
+  assert held_back({key: "carry", layer: :file}, {"carry" => :env}) == false
+  assert held_back({key: "carry", layer: :env}, {}) == true
+  fault = [{key: "carry", layer: :file}]
+  assert kept_good(
+    {config: {carry: false}, sources: {"carry" => :default}},
+    fault,
+    {carry: true}
+  ) == {carry: true}
+  assert kept_good(
+    {config: {carry: false}, sources: {"carry" => :env}},
+    fault,
+    {carry: true}
+  ) == {carry: false}
+  assert kept_good(
+    {config: {carry: false}, sources: {"carry" => :default}},
+    [],
+    {carry: true}
+  ) == {carry: false}
+  assert map((r) -> r[:class], live_rules) == [:hot]
 end
