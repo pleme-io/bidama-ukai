@@ -2144,8 +2144,8 @@ end
 @doc """
 live_tick: one settle of ukai's settings through settei::tick: `read` answers the config file and environment; a refused value is refused for its key alone, naming its knob, and its last good value stays; a moved setting is a new generation. Answers the live settings with the changes and refusals of this tick.
 
-    live_tick(live_start(nil), fed(nil, {}), 0)[:generation] #=> 0
-    live_tick(live_start(nil), fed(nil, {"UKAI_CARRY" => "true"}), 0)[:generation] #=> 1
+    live_tick(live_start(nil), settei::source_of(nil, {}), 0)[:generation] #=> 0
+    live_tick(live_start(nil), settei::source_of(nil, {"UKAI_CARRY" => "true"}), 0)[:generation] #=> 1
 """
 def live_tick(live, read, at)
   src = read()
@@ -3132,15 +3132,6 @@ test "ownership: a delete aimed at a route ukai did not create is refused before
 end
 
 @doc """
-fed: a config source for one tick: `doc` as the config file and `pairs` as the environment.
-
-    fed(nil, {})()[:doc] #=> nil
-"""
-def fed(doc, pairs)
-  () -> {doc:, lookup: settei::env_of(pairs)}
-end
-
-@doc """
 retract_cases: retracts and ownership records the ownership locks run over: foreign halves, a host with no record, a record written before pairs, a lost gateway, nixos policy routing and no retract.
 
     size(retract_cases) #=> 6
@@ -3241,7 +3232,7 @@ test "ownership defaults are today's: the default protected list and require_rec
       "settle_runs" => 2,
       "systemctl" => "systemctl"
     }
-  quiet = live_tick(live_start(nil), fed(nil, {}), 0)
+  quiet = live_tick(live_start(nil), settei::source_of(nil, {}), 0)
   assert settings_of(quiet) == d
   assert quiet[:generation] == 0
   assert quiet[:refusals] == []
@@ -3287,12 +3278,15 @@ test "a destination added to ownership.protected is refused before any command r
 end
 
 test "a config change between two ticks takes effect on the next tick with no restart, and the next run starts from the generation it left"
-  one = live_tick(live_start(nil), fed(nil, {}), 0)
+  one = live_tick(live_start(nil), settei::source_of(nil, {}), 0)
   assert one[:generation] == 0
   assert ownership_of(settings_of(one))[:protected] == %w[0/1 128.0/1]
   two = live_tick(
     one,
-    fed(nil, {"UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9"}),
+    settei::source_of(
+      nil,
+      {"UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9"}
+    ),
     1
   )
   assert two[:generation] == 1
@@ -3315,13 +3309,13 @@ test "a config change between two ticks takes effect on the next tick with no re
     with_ownership(owning({}, ["192.0.2.9"], "192.0.2.1"), settings_of(two))
   ) == []
   file = json_read("{\"ownership\":{\"protected\":\"0/1\"}}")
-  three = live_tick(two, fed(file, {}), 2)
+  three = live_tick(two, settei::source_of(file, {}), 2)
   assert three[:generation] == 2
   assert ownership_of(settings_of(three))[:protected] == ["0/1"]
   next_run = live_start(
     json_parse(json_stringify({config: live_record(three)}))
   )
-  again = live_tick(next_run, fed(file, {}), 3)
+  again = live_tick(next_run, settei::source_of(file, {}), 3)
   assert again[:generation] == 2
   assert again[:changes] == []
   assert ownership_of(settings_of(again))[:protected] == ["0/1"]
@@ -3331,13 +3325,16 @@ test "a bad ownership value is refused for that key alone, naming the knob, and 
   kept = %w[0/1 128.0/1 192.0.2.9]
   good = live_tick(
     live_start(nil),
-    fed(nil, {"UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9"}),
+    settei::source_of(
+      nil,
+      {"UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9"}
+    ),
     0
   )
   assert good[:generation] == 1
   listed = live_tick(
     good,
-    fed(
+    settei::source_of(
       json_read("{\"ownership\":{\"protected\":[\"0/1\"]},\"carry\":true}"),
       {}
     ),
@@ -3349,7 +3346,7 @@ test "a bad ownership value is refused for that key alone, naming the knob, and 
   assert map((f) -> f[:key], listed[:refusals]) == ["ownership.protected"]
   garbled = live_tick(
     good,
-    fed(nil, {"UKAI_OWNERSHIP__PROTECTED" => "0/1,banana"}),
+    settei::source_of(nil, {"UKAI_OWNERSHIP__PROTECTED" => "0/1,banana"}),
     1
   )
   assert ownership_of(settings_of(garbled))[:protected] == kept
@@ -3358,7 +3355,7 @@ test "a bad ownership value is refused for that key alone, naming the knob, and 
   assert contains?(first(garbled[:refusals])[:why], "banana")
   loosened = live_tick(
     good,
-    fed(
+    settei::source_of(
       nil,
       {
         "UKAI_OWNERSHIP__PROTECTED" => "0/1,128.0/1,192.0.2.9",
@@ -3374,7 +3371,7 @@ test "a bad ownership value is refused for that key alone, naming the knob, and 
   assert contains?(first(loosened[:refusals])[:why], "ownership.require_record")
   over = live_tick(
     good,
-    fed(
+    settei::source_of(
       json_read("{\"ownership\":{\"protected\":5}}"),
       {"UKAI_OWNERSHIP__PROTECTED" => "0/1"}
     ),
