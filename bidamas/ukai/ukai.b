@@ -1069,7 +1069,22 @@ def fingerprint(corp, gw_addr, iface_addr, public_r)
 end
 
 @doc """
-next_epoch: whether a network change has settled and the overlay should restart, and what the next run remembers. A new fingerprint must hold for `settle` runs in a row; the restart then waits out `cooldown_ms` after the last one. An unread fingerprint, the first one seen, or a change that reverts before it settles restarts nothing.
+settled_epoch: the epoch a run keeps when `fp` is the network it already settled on, and nil when `fp` is another one. The two are the same network when they are equal, or when one of them has no public address and the rest agrees: netcheck answers with an empty address when its probe gets no reply, so an empty one says nothing about a move. The one that names an address is kept.
+
+    settled_epoch("absent|192.0.2.1||203.0.113.7", "absent|192.0.2.1||") #=> "absent|192.0.2.1||203.0.113.7"
+    settled_epoch("absent|192.0.2.1||", "absent|192.0.2.1||203.0.113.7") #=> "absent|192.0.2.1||203.0.113.7"
+    settled_epoch("absent|192.0.2.1||203.0.113.7", "absent|192.0.2.1||203.0.113.8") #=> nil
+"""
+def settled_epoch(epoch, fp)
+  if epoch == fp or starts_with?(epoch, fp) and ends_with?(fp, "|")
+    epoch
+  elsif starts_with?(fp, epoch) and ends_with?(epoch, "|")
+    fp
+  end
+end
+
+@doc """
+next_epoch: whether a network change has settled and the overlay should restart, and what the next run remembers. A new fingerprint must hold for `settle` runs in a row; the restart then waits out `cooldown_ms` after the last one. An unread fingerprint, the first one seen, one whose public address went unanswered, or a change that reverts before it settles restarts nothing.
 
     next_epoch({epoch: "a"}, "b", 1000, 2, 600, 0)[:pending] #=> "b"
     next_epoch({epoch: "a", pending: "b", runs: 1}, "b", 1000, 2, 600, 0)[:restart] #=> true
@@ -1084,8 +1099,13 @@ def next_epoch(prev, fp, now, settle, cooldown_ms, last_restart_ms)
     assoc(prev, :restart, false)
   elsif not string?(prev[:epoch]) or is_empty(prev[:epoch])
     {epoch: fp, pending: "", runs: 0, restart: false}
-  elsif fp == prev[:epoch]
-    {epoch: fp, pending: "", runs: 0, restart: false}
+  elsif not settled_epoch(prev[:epoch], fp).nil?
+    {
+      epoch: settled_epoch(prev[:epoch], fp),
+      pending: "",
+      runs: 0,
+      restart: false
+    }
   else
     runs = if fp == prev[:pending] and integer?(prev[:runs])
       prev[:runs] + 1
@@ -3707,6 +3727,34 @@ test "the released words keep their behaviour through their new homes"
     matrix_text(every_state),
     "#{join(map(to_s, axis_names), "\t")}\toutcome"
   )
+end
+
+test "a public address that goes unanswered is no network change: netcheck without a reply restarts nothing, going or coming back, and a new gateway or a new public address still restarts"
+  home = "absent|192.0.2.1||203.0.113.7"
+  silent = fingerprint(
+    :absent,
+    "192.0.2.1",
+    "",
+    parse_public_ip("{\"UDP\": false, \"GlobalV4\": \"\"}")
+  )
+  assert silent == "absent|192.0.2.1||"
+  one = next_epoch({epoch: home}, silent, 1000, 2, 600, 0)
+  two = next_epoch(one, silent, 1030, 2, 600, 0)
+  assert two == {epoch: home, pending: "", runs: 0, restart: false}
+  assert next_epoch(two, home, 1060, 2, 600, 0) == two
+  learned = next_epoch({epoch: silent}, home, 1000, 1, 600, 0)
+  assert learned == two
+  assert map(
+    fn(moved)
+      first_run = next_epoch({epoch: home}, moved, 1000, 2, 600, 0)
+      next_epoch(first_run, moved, 1030, 2, 600, 0)[:restart]
+    end,
+    %w[
+      absent|192.0.2.9||
+      absent|192.0.2.1||203.0.113.8
+      full|192.0.2.1||203.0.113.7
+    ]
+  ) == [true, true, true]
 end
 
 test "a network change restarts the overlay once it settles: a new fingerprint held for the settle runs and past the cooldown restarts, a flap or an unread run does not"

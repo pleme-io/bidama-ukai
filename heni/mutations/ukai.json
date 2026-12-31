@@ -192,6 +192,18 @@
     "replace": "    if now - last >= cooldown_ms\n"
   },
   {
+    "name": "an unanswered public address counts as a move",
+    "file": "ukai.b",
+    "find": "  if epoch == fp or starts_with?(epoch, fp) and ends_with?(fp, \"|\")\n",
+    "replace": "  if epoch == fp\n"
+  },
+  {
+    "name": "an address that comes back counts as a move",
+    "file": "ukai.b",
+    "find": "  elsif starts_with?(fp, epoch) and ends_with?(epoch, \"|\")\n",
+    "replace": "  elsif false\n"
+  },
+  {
     "name": "the cooldown never holds a restart",
     "file": "ukai.b",
     "find": "    if runs >= settle and now - last >= cooldown_ms\n",
@@ -200,8 +212,8 @@
   {
     "name": "a flap still counts toward the restart",
     "file": "ukai.b",
-    "find": "  elsif fp == prev[:epoch]\n    {epoch: fp, pending: \"\", runs: 0, restart: false}\n",
-    "replace": "  elsif false\n    {epoch: fp, pending: \"\", runs: 0, restart: false}\n"
+    "find": "  elsif not settled_epoch(prev[:epoch], fp).nil?\n",
+    "replace": "  elsif false\n"
   },
   {
     "name": "the first fingerprint restarts",
