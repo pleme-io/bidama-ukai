@@ -3757,6 +3757,16 @@ test "a public address that goes unanswered is no network change: netcheck witho
   ) == [true, true, true]
 end
 
+test "settled_epoch keeps the epoch that names a public address, and answers nil for another gateway or another address"
+  home = "absent|192.0.2.1||203.0.113.7"
+  silent = "absent|192.0.2.1||"
+  assert settled_epoch(home, home) == home
+  assert settled_epoch(home, silent) == home
+  assert settled_epoch(silent, home) == home
+  assert settled_epoch(home, "absent|192.0.2.1||203.0.113.8").nil?
+  assert settled_epoch(home, "absent|192.0.2.9||").nil?
+end
+
 test "a network change restarts the overlay once it settles: a new fingerprint held for the settle runs and past the cooldown restarts, a flap or an unread run does not"
   assert fingerprint(
     :split,
